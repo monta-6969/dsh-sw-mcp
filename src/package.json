@@ -32,7 +32,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.1-rc.3 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.3 <=0.2.2-rc.5"
   },
   "exports": {
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -42,6 +42,7 @@
     "./preset/experience-nudge.js": "./preset/experience-nudge.js",
     "./preset/experience-digest.js": "./preset/experience-digest.js",
     "./preset/review-gate.js": "./preset/review-gate.js",
+    "./preset/sw-mcp-link.js": "./preset/sw-mcp-link.js",
     "./preview/index.js": "./preview/index.js",
     "./preview/client.js": "./preview/client.js",
     "./server/server.mjs": "./server/server.mjs",
