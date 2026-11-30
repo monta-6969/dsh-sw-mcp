@@ -1,38 +1,33 @@
-// 用 cordis.patch.yml 里**真正写着的那条命令**起 MCP server，做完握手再列工具。
+// 用预设**真正挂上去的那条命令**起 MCP server，做完握手再列工具。
 //
 // 为什么要这样测：新会话里 mcp__sw__* 出不来时，可能是 preset 没挂上，也可能是
-// 这条 command/args 写错了。这里把第二种可能单独排掉 —— 它跑的是同一份配置文本。
+// 这条 command/args 写错了。这里把第二种可能单独排掉 —— 它跑的是同一份配置。
+//
+// 2026-11-28 起 mcp-sw 不再是 cordis.patch.yml 里写死的 command/args，而是
+// preset/sw-mcp-link.js 在装配时按自身位置算出来再 ctx.plugin 挂上。所以这里
+// 不再解析 YAML 文本，直接调那个模块的 resolveMcpConfig()，拿到的就是真实挂载参数。
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
+import { resolveMcpConfig } from '../preset/sw-mcp-link.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
 
-/** 从 patch 文本里抠出 mcp-sw 那一行的 command / args / serverName。 */
-function readMcpConfig(text) {
-  const start = text.indexOf('- id: mcp-sw')
-  // args 段必须在本块内截止：两个预设各有一个 mcp-sw 块，抓到文件末尾会带进别人的参数。
-  const block = text.slice(start, text.indexOf('env:', start))
-  const serverName = block.match(/serverName:\s*(\S+)/)?.[1]
-  const command = block.match(/command:\s*'([^']+)'/)?.[1]
-  const argsBlock = block.slice(block.indexOf('args:'))
-  const args = [...argsBlock.matchAll(/^\s+- '([^']+)'$/gm)].map((m) => m[1])
-  return { serverName, command, args }
-}
-
-const config = readMcpConfig(patch)
+// 解释器由 resolveMcpConfig 决定：测试进程的 execPath 就是 node.exe，与生产路径同一段逻辑。
+const { config } = resolveMcpConfig(join(root, 'preset'))
 console.log('serverName :', config.serverName)
 console.log('command    :', config.command)
 console.log('args       :', config.args)
 
 if (!config.command || config.args.length === 0) {
-  console.error('patch 里读不到 mcp-sw 的 command/args')
+  console.error('sw-mcp-link 算不出 command/args')
   process.exit(1)
 }
 
+const serverName = config.serverName
+// 只验 command/args 能起 server 并列出工具；不带 config.env，否则 SW_MCP_BROKER_ENSURE 会去拉 SOLIDWORKS。
+// broker 路径由 test/broker*.mjs 单独覆盖。
 const child = spawn(config.command, config.args, { stdio: ['pipe', 'pipe', 'inherit'] })
 let buffer = ''
 let nextId = 1

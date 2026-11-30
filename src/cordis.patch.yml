@@ -60,26 +60,9 @@
                 - 每次几何/尺寸修改后重跑关系审计；审计缺失、被拒或版本落后不得交付。
                 - 存盘导出只用 deliver；只操作本任务创建或登记的文档，归属不明就停下问。
                 - 要动装配：catalog action="activate" capability="assembly"（再加 "assembly_inspect"），或换「sw装配体自动化」预设。
+          # 服务端路径由 sw-mcp-link.js 在装配时按自身位置算出，目录改名不会断；broker 参数也在那里。
           - id: mcp-sw
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              serverName: sw
-              transport: stdio
-              command: 'C:\Program Files\nodejs\node.exe'
-              args:
-                - 'C:\Users\mota\Desktop\工程自动化\插件\dsh-sw建模自动化\src\server\server.mjs'
-              # 默认走共享 broker：重操作提交给常驻实例 worker，首调用可自动拉起 SW。
-              # 单元测试直接 spawn server.mjs，不经过这里，仍是直连路径。
-              env:
-                SW_MCP_BROKER: '1'
-                SW_MCP_BROKER_ENSURE: '1'
-                # 并行通道池：每个 designId 固定落在一条通道上，各自绑一个 SOLIDWORKS。
-                SW_MCP_LANES: '4'
-                SW_MCP_MAX_INSTANCES: '6'
-                # 空闲 worker 的回收时间：存盘后没人用的实例 5 分钟就退出，避免实例积压。
-                SW_MCP_WORKER_IDLE_MS: '300000'
-              toolCallTimeoutMs: 300000
-              failOnStartupError: false
+            name: 'dsh-sw-preset/preset/sw-mcp-link.js'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -167,22 +150,9 @@
                 - 不猜签名：先查 catalog、装配清单或工具说明，再调用。
                 - 存盘导出只用 deliver；只操作本任务创建或登记的文档，归属不明就停下问。
                 - 要出工程图：catalog action="activate" capability="drawing" 之前，先按「sw建模自动化」那套读图与 verify 走完。
+          # 服务端路径由 sw-mcp-link.js 在装配时按自身位置算出，目录改名不会断；broker 参数也在那里。
           - id: mcp-sw
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              serverName: sw
-              transport: stdio
-              command: 'C:\Program Files\nodejs\node.exe'
-              args:
-                - 'C:\Users\mota\Desktop\工程自动化\插件\dsh-sw建模自动化\src\server\server.mjs'
-              env:
-                SW_MCP_BROKER: '1'
-                SW_MCP_BROKER_ENSURE: '1'
-                SW_MCP_LANES: '4'
-                SW_MCP_MAX_INSTANCES: '6'
-                SW_MCP_WORKER_IDLE_MS: '300000'
-              toolCallTimeoutMs: 300000
-              failOnStartupError: false
+            name: 'dsh-sw-preset/preset/sw-mcp-link.js'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:

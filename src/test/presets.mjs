@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveMcpConfig } from '../preset/sw-mcp-link.js'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const patchPath = join(repo, 'cordis.patch.yml')
@@ -151,8 +152,16 @@ check('装配人设写清“零件先落盘”', /assemble 只认磁盘上的 SL
 check('装配人设写清 mates 复核', /action="mates"/.test(personas[1] ?? ''), 'missing mates check')
 
 // 新会话默认走共享 broker；否则多会话又退回各自直连、在途作业无法复用。
-check('mcp-sw 默认走共享 broker', /SW_MCP_BROKER:\s*'1'/.test(text) && /SW_MCP_BROKER_ENSURE:\s*'1'/.test(text),
-  'missing SW_MCP_BROKER env on mcp-sw')
+// 2026-11-28 起这组 env 不在 patch 文本里，而在 sw-mcp-link.js 算出的挂载参数里 —— 断言那边。
+const { config: mcpConfig, exists: serverExists } = resolveMcpConfig(join(repo, 'preset'))
+check('mcp-sw 默认走共享 broker', mcpConfig.env.SW_MCP_BROKER === '1' && mcpConfig.env.SW_MCP_BROKER_ENSURE === '1',
+  { env: mcpConfig.env })
+check('mcp-sw 由 sw-mcp-link.js 挂载，两个预设都是', (text.match(/name: 'dsh-sw-preset\/preset\/sw-mcp-link\.js'/g) ?? []).length === 2,
+  'patch 里应有且只有两行 sw-mcp-link.js')
+check('sw-mcp-link.js 算出的 server.mjs 真实存在', serverExists, mcpConfig.args)
+// 以前 patch 里写死了 C:\Users\…\插件\…\server.mjs，项目目录一改名服务端就起不来。
+// 从此 patch 文本里不允许任何本机绝对路径。
+check('cordis.patch.yml 不含本机绝对路径', !/[A-Za-z]:\\(Users|Program Files)/.test(text), text.match(/[A-Za-z]:\\(Users|Program Files)[^\n]*/g))
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length > 0) process.exitCode = 1

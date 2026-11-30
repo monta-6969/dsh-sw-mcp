@@ -202,15 +202,16 @@ const pluginFiles = {
   'preset/restrict-tools.js': '遮掉 bili 的上下文工具',
   'preset/experience-nudge.js': '收尾提醒记经验',
   'preset/experience-digest.js': '会话开始注入本机经验',
+  'preset/sw-mcp-link.js': '按自身位置挂 MCP 服务端，替代写死的绝对路径',
 }
 const missingPlugins = Object.entries(pluginFiles)
   .filter(([file]) => !existsSync(join(repoRoot, file)))
   .map(([file]) => file)
-check('三个本地插件文件都在', missingPlugins.length === 0, { missing: missingPlugins })
+check('本地插件文件都在', missingPlugins.length === 0, { missing: missingPlugins })
 
 const patchText = readFileSync(join(repoRoot, 'cordis.patch.yml'), 'utf8')
 const unregistered = Object.keys(pluginFiles).filter((file) => !patchText.includes(file))
-check('三个本地插件都登记进了预设', unregistered.length === 0, { unregistered })
+check('本地插件都登记进了预设', unregistered.length === 0, { unregistered })
 
 // 登记进预设还不够：它们是以 package 子路径引用的（dsh-sw-preset/xxx.js），
 // package.json 的 exports 里没有这一条，整个预设会在启动时解析失败 —— 而不是某个插件失效。
