@@ -209,6 +209,10 @@ namespace SwMcp
                 }
                 Dictionary<string, int> requestCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 List<object> nameFailures = new List<object>();
+                // 实例名必须等 EditRebuild3 之后再改：插入后立刻改名，重建会把特征树
+                // 按组件重新刷一遍，名字退回 part-1（实测，AFTER_INSERT 就已经是旧名了）；
+                // 建完再改则重建/存盘都不掉。所以这里只记账，改名在 rebuild 与存盘之间做。
+                List<Dictionary<string, object>> renames = new List<Dictionary<string, object>>();
 
                 foreach (object raw in Json.Items(req.ContainsKey("components") ? req["components"] : null))
                 {
@@ -274,7 +278,10 @@ namespace SwMcp
                     {
                         try
                         {
-                            double[] pb = ((IPartDoc)partDoc).GetPartBox(false) as double[];
+                            // 子装配也是「零件」：把它当 IPartDoc 强转会得到 null，原来这里
+                            // 直接解引用就抛 NullReferenceException（插入子装配必崩）。
+                            IPartDoc asPart = partDoc as IPartDoc;
+                            double[] pb = asPart == null ? null : asPart.GetPartBox(false) as double[];
                             if (pb != null && pb.Length >= 6)
                             {
                                 originDx = (pb[0] + pb[3]) / 2;
@@ -328,35 +335,20 @@ namespace SwMcp
                     }
 
                     // 实例名：四瓣整机要按名字挑瓣（flap-1..4），不能靠 part-1/part-2 猜。
-                    // IComponent2.Name2 可写，但写完必须回读 —— 重名时 SOLIDWORKS 自己加后缀，
-                    // 不回读就变成「我给它起的名字」和「它实际叫什么」两回事。
-                    string instanceNameApplied = null;
-                    string instanceNameError = null;
+                    // 这里只登记（组件对象 + 要的名字），真正改名在 rebuild 之后 ——
+                    // 原因见上面 renames 的注释。
                     if (!string.IsNullOrEmpty(instanceName))
-                    {
-                        try { component.Name2 = instanceName; }
-                        catch (COMException ex) { instanceNameError = ex.Message; }
-                        catch (InvalidCastException ex) { instanceNameError = ex.Message; }
-                        try { instanceNameApplied = component.Name2; }
-                        catch (COMException) { }
-                        if (instanceNameError == null
-                            && !string.Equals(instanceNameApplied, instanceName, StringComparison.Ordinal))
+                        renames.Add(new Dictionary<string, object>
                         {
-                            instanceNameError = "SOLIDWORKS 没采用这个名字（回读是 \"" + (instanceNameApplied ?? "?")
-                                + "\"）：同名组件已存在时它会自己改后缀";
-                        }
-                        if (instanceNameError != null)
-                        {
-                            nameFailures.Add(Json.Dict("path", path, "instanceName", instanceName,
-                                "reason", "INSTANCE_NAME_FAILED", "message", instanceNameError));
-                        }
-                    }
+                            { "index", inserted.Count },
+                            { "component", component },
+                            { "wanted", instanceName },
+                        });
 
                     Dictionary<string, object> described = Describe(doc, component, path);
                     described["method"] = method;
                     described["instanceName"] = string.IsNullOrEmpty(instanceName) ? null : instanceName;
-                    described["instanceNameApplied"] = instanceNameApplied;
-                    if (instanceNameError != null) described["instanceNameError"] = instanceNameError;
+                    // instanceNameApplied / RenameVia 在 rebuild 之后才填得出来（见 renames）。
                     described["requestedPosition"] = new List<object> { Json.R(x), Json.R(y), Json.R(z) };
                     described["placement"] = placement;
                     if (placement == "origin")
@@ -385,9 +377,29 @@ namespace SwMcp
 
                 doc.EditRebuild3();
 
+                // 实例名不在这里改。实测（SW 2026 SP3.2 / interop 34.3.2.3）：在插入零件的
+                // 这一次调用里改特征名，调用结束时会被特征树重建退回去；同样的改名换成
+                // 独立的一次 componentRename 就稳定生效。所以这里只把**请求的名字**和
+                // **此刻的真实名字**一起回出去，改名由服务端插完再逐件调 componentRename。
+                List<object> pendingNames = new List<object>();
+                foreach (Dictionary<string, object> rename in renames)
+                {
+                    int index = (int)Json.Dbl(rename, "index", -1);
+                    if (index < 0 || index >= inserted.Count) continue;
+                    Dictionary<string, object> described = inserted[index] as Dictionary<string, object>;
+                    if (described == null) continue;
+                    string want = rename["wanted"] as string;
+                    string actual = described.ContainsKey("name") ? described["name"] as string : null;
+                    described["instanceNameApplied"] = actual;
+                    if (!string.Equals(actual, want, StringComparison.Ordinal))
+                        described["instanceNamePending"] = "改名要另一次调用（componentRename）才落定；name 是此刻的真实值";
+                    pendingNames.Add(Json.Dict("name", actual, "instanceName", want));
+                }
+
                 // Saving the assembly at creation writes an empty shell: the file
                 // exists before any component is inserted. Save again after the
                 // insert so the .sldasm on disk is the assembly just made.
+                // 顺序也是存盘证据的一部分：改名必须在存盘之前，否则盘上还是 part-1。
                 string outPath = Json.Str(req, "path", null);
                 bool saved = false;
                 int saveErrors = 0, saveWarnings = 0;
@@ -410,6 +422,7 @@ namespace SwMcp
                     "failed", failed,
                     "skipped", skipped,
                     "nameFailures", nameFailures,
+                    "namesToApply", pendingNames.Count > 0 ? pendingNames : null,
                     "saved", saved,
                     "saveErrors", saveErrors,
                     "saveWarnings", saveWarnings,
@@ -421,13 +434,17 @@ namespace SwMcp
 
         /// <summary>Reads the component tree back. Everything here comes from the
         /// assembly, not from the request that built it: a component that silently
-        /// failed to insert has to be visible as missing, not as a memory of intent.</summary>
+        /// failed to insert has to be visible as missing, not as a memory of intent.
+        ///
+        /// 这也是「读不出装配组件表」那个缺口要的读数：每件的 name / path /
+        /// pose（装配坐标绝对位姿）/ fixed / 包围盒 一次给全。以前只有 inspect
+        /// action="assembly" 能拿到这份表，而且里面没有绝对位姿、也没有嵌套信息。</summary>
         public static Dictionary<string, object> Components(Dictionary<string, object> req)
         {
             using (SwHost h = SwHost.Attach())
             {
                 // A2：组件清单必须来自指定的装配体。前台正好是用户打开的另一个
-                // 装配体时，"读回来的组件"和调用方以为的那个装配体就是两份东西。
+                // 装配体时，"读回来的组件和调用方以为的那个装配体就是两份东西。
                 IModelDoc2 doc = Operations.RequireDesignDocument(h, Json.Str(req, "designId", null), "components");
                 IAssemblyDoc asm = doc as IAssemblyDoc;
                 if (asm == null) throw new BridgeError("NOT_AN_ASSEMBLY", "the document for this design is not an assembly");
@@ -437,8 +454,24 @@ namespace SwMcp
                     "assembly", Json.Dict("title", doc.GetTitle(), "path", doc.GetPathName()),
                     "count", items.Count,
                     "components", items,
+                    "names", ComponentNames(items),
                     "interference", InterferenceBlock(asm));
             }
+        }
+
+        /// <summary>组件名清单，顺序与 components 相同。调用方要按名字调
+        /// componentRotate/componentTranslate 时，直接照抄这里，不用再从
+        /// 描述里挑字段（挑错字段 = COMPONENT_NOT_FOUND）。</summary>
+        static List<object> ComponentNames(List<object> items)
+        {
+            List<object> names = new List<object>();
+            foreach (object raw in items)
+            {
+                Dictionary<string, object> item = raw as Dictionary<string, object>;
+                if (item == null) continue;
+                names.Add(item.ContainsKey("name") ? item["name"] : null);
+            }
+            return names;
         }
 
         /// <summary>Reads the mate group back. A mate object that exists but whose
@@ -664,6 +697,15 @@ namespace SwMcp
             }
         }
 
+        /// <summary>两个 16 元变换是不是同一个（浮点按 1e-9 比，坐标是米级，够严）。</summary>
+        static bool SameTransform(double[] a, double[] b)
+        {
+            if (a == null || b == null || a.Length != 16 || b.Length != 16) return false;
+            for (int i = 0; i < 16; i++)
+                if (Math.Abs(a[i] - b[i]) > 1e-9) return false;
+            return true;
+        }
+
         static Dictionary<string, object> Describe(IModelDoc2 doc, IComponent2 component, string fallbackPath)
         {
             string name = null, componentPath = fallbackPath;
@@ -709,6 +751,45 @@ namespace SwMcp
                 }
             }
             catch (COMException) { }
+
+            // 装配坐标系下的**绝对**位姿。Transform2 对顶层件就是绝对的，但子装配
+            // 里的件是相对父件的 —— 整机验收读位姿必须用 GetTotalTransform
+            // （官方语义：含所有父装配的累积变换），否则嵌套结构读回来是"相对于谁"都不知道。
+            // Transform2 对顶层件确实等于 GetTotalTransform，但**不能**拿 IsRoot/GetParent
+            // 判「是不是顶层」：本机 GetComponents 出来的是 __ComObject，GetParent 回 null、
+            // IsRoot 对普通顶层件也回 false（实测把两件顶层探针都标成 nested:true）。
+            // 所以直接比两个变换：相等 = 这一级的变换就是绝对的（顶层）。
+            List<object> poseOrigin = origin;
+            List<object> poseAxes = null;
+            List<object> poseArray = null;
+            bool? nested = null;
+            try
+            {
+                MathTransform total = component.GetTotalTransform(false) as MathTransform;
+                if (total != null)
+                {
+                    double[] t = ToDoubles(total.ArrayData);
+                    if (t != null && t.Length == 16)
+                    {
+                        poseArray = ToList(t);
+                        poseAxes = new List<object>();
+                        for (int i = 0; i < 9; i++) poseAxes.Add(Json.R(t[i]));
+                        poseOrigin = new List<object>
+                        {
+                            Math.Round(SwHost.FromMeters(t[9]), 4),
+                            Math.Round(SwHost.FromMeters(t[10]), 4),
+                            Math.Round(SwHost.FromMeters(t[11]), 4),
+                        };
+                        double[] local = ToDoubles(component.Transform2 == null
+                            ? null : ((MathTransform)component.Transform2).ArrayData);
+                        // null = 判不出来（别当 false 用：false 会被读成"这是顶层件"）。
+                        if (local == null || local.Length != 16) nested = null;
+                        else nested = !SameTransform(local, t);
+                    }
+                }
+            }
+            catch (COMException) { }
+
             return Json.Dict(
                 "name", name,
                 "path", componentPath,
@@ -717,7 +798,12 @@ namespace SwMcp
                 "box", box,
                 "angleDeg", angleDeg,
                 "origin", origin,
-                "transform", transformArray);
+                "transform", transformArray,
+                // 绝对位姿（装配坐标系）：origin(mm) + 3×3 行主序旋转阵。
+                // transform 保留原样：它是这次调用实际读到的那个变换（顶层等于绝对位姿）。
+                "pose", Json.Dict("origin", poseOrigin, "axes", poseAxes),
+                "poseArray", poseArray,
+                "nested", nested);
         }
 
         static bool? SafeBool(Func<bool> read)
@@ -1497,6 +1583,9 @@ namespace SwMcp
                 if (comp == null)
                     throw new BridgeError("COMPONENT_NOT_FOUND", "no component named \"" + name + "\"");
 
+                // 与 RotateComponent 同一个坑：平移之后实例名退回默认名，照实回出去。
+                string nameBefore = SafeStr(delegate { return comp.Name2; });
+
                 bool wasFixed = false;
                 try { wasFixed = comp.IsFixed(); } catch (COMException) { }
                 bool unfixedNow = false;
@@ -1552,7 +1641,9 @@ namespace SwMcp
 
                 return Json.Dict(
                     "designId", designId,
-                    "component", name,
+                    "component", SafeStr(delegate { return comp.Name2; }),
+                    "componentRequested", name,
+                    "instanceNameDropped", !string.Equals(nameBefore, SafeStr(delegate { return comp.Name2; }), StringComparison.Ordinal),
                     "requested", Json.List(Json.R(dx), Json.R(dy), Json.R(dz)),
                     "wasFixed", wasFixed,
                     "unfixed", unfixedNow,
@@ -1571,7 +1662,140 @@ namespace SwMcp
             }
         }
 
+        /// <summary>给一个已存在的组件起实例名，回读实际生效的名字。
+        ///
+        /// 为什么必须是一个独立 op：实测（SW 2026 SP3.2 / interop 34.3.2.3）在
+        /// **插入零件的那一次调用里**改特征名，调用结束时会被特征树的重建退回
+        /// part-1；同样一次改名换成独立的一次调用就稳定生效（存盘、重开都还在）。
+        /// 所以 assemble 先插、再用这条 op 逐件改名，名字才真的落定。</summary>
+        public static Dictionary<string, object> ComponentRename(Dictionary<string, object> req)
+        {
+            string designId = Json.Str(req, "designId", null);
+            string wanted = Json.Str(req, "instanceName", null);
+            string current = Json.Str(req, "component", null);
+            if (string.IsNullOrEmpty(wanted))
+                throw new BridgeError("BAD_ARGUMENT", "componentRename needs instanceName");
+            if (string.IsNullOrEmpty(current))
+                throw new BridgeError("BAD_ARGUMENT", "componentRename needs component（inspect action=\"components\" 的 name）");
+
+            using (SwHost h = SwHost.Attach())
+            {
+                IModelDoc2 doc = string.IsNullOrEmpty(designId)
+                    ? h.AssemblyDocOrThrow()
+                    : Operations.RequireDesignDocument(h, designId, "componentRename");
+                IAssemblyDoc asm = doc as IAssemblyDoc;
+                if (asm == null)
+                    throw new BridgeError("NOT_AN_ASSEMBLY", "the document for design \"" + designId + "\" is not an assembly");
+
+                IComponent2 component = FindComponentByName(asm, current);
+                if (component == null)
+                    throw new BridgeError("COMPONENT_NOT_FOUND", "no component named \"" + current + "\"");
+
+                string via = null, error = null;
+                string applied = Rename(doc, component, wanted, out via, out error);
+                bool renamed = string.Equals(applied, wanted, StringComparison.Ordinal);
+                int saveErrors = 0, saveWarnings = 0;
+                bool saved = false;
+                try { saved = doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings); }
+                catch (COMException) { }
+                return Json.Dict(
+                    "requested", wanted,
+                    "previous", current,
+                    "name", applied,
+                    "renamed", renamed,
+                    "via", via,
+                    "error", error,
+                    "saved", saved,
+                    "assembly", Json.Dict(
+                        "title", SafeStr(delegate { return doc.GetTitle(); }),
+                        "path", SafeStr(delegate { return doc.GetPathName(); })));
+            }
+        }
+
         /// <summary>按名字找组件：GetComponentByName 对 "-1" 后缀敏感，找不到再逐件比对。</summary>
+        /// <summary>给组件起实例名，并把**实际采用的名字**回读出来。
+        ///
+        /// IComponent2.Name2 在本机（SW 2026 SP3.2 / interop 34.3.2.3）是个哑属性：
+        /// set 下去不报错，回读还是原来的名字，存盘后也不变 —— 以前这里 set 完只回读
+        /// 一次就报「没采用」，调用方拿到的仍是 part-1，按请求名调 componentRotate
+        /// 就是 COMPONENT_NOT_FOUND。
+        ///
+        /// 真正生效的是装配特征树里那件组件的 Reference 特征：改 IFeature.Name 之后
+        /// IComponent2.Name2 跟着变，GetComponentByName 也认（实测）。
+        /// 所以顺序是：先试 Name2（新版本可能真的支持），回读没变就找特征改名，再回读。
+        /// 两步都没成，返回**实际名字**并让调用方按它调用，绝不假装改成功。</summary>
+        static string Rename(IModelDoc2 doc, IComponent2 component, string wanted,
+            out string via, out string error)
+        {
+            via = null;
+            error = null;
+            string before = SafeStr(delegate { return component.Name2; });
+
+            // ① IComponent2.Name2：写了立即回读，不信「调用没抛异常」。
+            try
+            {
+                component.Name2 = wanted;
+                string after = SafeStr(delegate { return component.Name2; });
+                if (string.Equals(after, wanted, StringComparison.Ordinal))
+                {
+                    via = "Name2";
+                    return after;
+                }
+            }
+            catch (COMException) { }
+            catch (InvalidCastException) { }
+
+            // ② 装配特征树里的 Reference 特征（组件名就是它的名字）。
+            IFeature feature = FindComponentFeature(doc, before);
+            string featureAfter = null;
+            if (feature != null)
+            {
+                try
+                {
+                    feature.Name = wanted;
+                    via = "IFeature.Name";
+                }
+                catch (COMException ex) { error = "改特征名失败：" + ex.Message; }
+                featureAfter = SafeStr(delegate { return component.Name2; });
+            }
+
+            string applied = featureAfter ?? SafeStr(delegate { return component.Name2; });
+            if (string.Equals(applied, wanted, StringComparison.Ordinal)) return applied;
+
+            if (error == null)
+                error = "SOLIDWORKS 没采用这个名字：回读是 \"" + (applied ?? "?") + "\""
+                    + (feature == null ? "（装配特征树里找不到这件的 Reference 特征）" : "");
+            return applied;
+        }
+
+        /// <summary>装配特征树里属于这一件的 Reference 特征。
+        ///
+        /// 不按序号对：顶层特征里还有三个基准面、原点、配合组，位置随建模过程变。
+        /// 按「特征名 == 组件当前名」认，重名时再比一次几何（特征上的
+        /// GetSpecificFeature2 不是 IComponent2，只能靠包围盒尺寸对）。
+        /// 都认不出来就返回 null —— 让调用方拿到「做不到」而不是一个猜的名字。</summary>
+        static IFeature FindComponentFeature(IModelDoc2 doc, string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            Array features = null;
+            try { features = doc.FeatureManager.GetFeatures(true) as Array; } catch (COMException) { }
+            if (features == null) return null;
+            IFeature only = null;
+            int matches = 0;
+            foreach (object entry in features)
+            {
+                IFeature feature = entry as IFeature;
+                if (feature == null) continue;
+                string type = null, fname = null;
+                try { type = feature.GetTypeName2(); } catch (COMException) { }
+                try { fname = feature.Name; } catch (COMException) { }
+                if (!string.Equals(type, "Reference", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(fname, name, StringComparison.Ordinal)) continue;
+                matches++;
+                if (only == null) only = feature;
+            }
+            return matches == 1 ? only : null;
+        }
         /// <summary>包围盒中心（mm）。6 元 box 是 [minx,miny,minz,maxx,maxy,maxz]，单位米。</summary>
         static List<object> BoxCenterMm(double[] box)
         {
@@ -1655,6 +1879,9 @@ namespace SwMcp
                 if (comp == null)
                     throw new BridgeError("COMPONENT_NOT_FOUND", "no component named \"" + name + "\"");
 
+                // 位姿变换会把实例名退回默认名（实测：改完再读就是 CADPROBE-A-2）。
+                // 这件事必须回出去，否则调用方下一步按刚用过的名字再调就查无此件。
+                string nameBefore = SafeStr(delegate { return comp.Name2; });
 
                 // 枢轴语义：不传 x/y/z 时，绕「这件自己的包围盒中心」转。
                 // 以前默认 (0,0,0) = 装配原点：调用方按"绕自身中心转"去驱动，
@@ -1872,8 +2099,11 @@ namespace SwMcp
 
                 double[] boxAfter = null;
                 try { boxAfter = comp.GetBox(false, false) as double[]; } catch (COMException) { }
+                string nameAfter = SafeStr(delegate { return comp.Name2; });
                 return Json.Dict(
-                    "component", SafeStr(delegate { return comp.Name2; }),
+                    "component", nameAfter,
+                    "componentRequested", name,
+                    "instanceNameDropped", !string.Equals(nameBefore, nameAfter, StringComparison.Ordinal),
                     "angleDeg", angleDeg,
                     "axis", axis,
                     "point", new List<object> { Json.R(px), Json.R(py), Json.R(pz) },

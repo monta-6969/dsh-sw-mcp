@@ -3769,7 +3769,41 @@ server.registerTool(
               timings: { totalMs: Date.now() - started },
             }),
           )
-        }        case 'assemble': {          if (!args.components?.length) {
+        }        case 'components': {
+          // 装配组件表：整机验收要的是「有哪些组件、各自绝对位姿、装配固定没有」，
+          // 以前只有按需组 assembly_inspect action="assembly" 能读（而且里面没有绝对位姿）。
+          // 这里把同一份读数搬进 assembly 工具，动作名与桥接器 op 同名。
+          const componentsDesignId = resolveDesignId(args.designId)
+          const listed = await callBridge('components', {
+            ...(componentsDesignId ? { designId: componentsDesignId } : {}),
+          })
+          const rows = listed.components ?? []
+          const pose = (row) => (Array.isArray(row?.pose?.origin) ? formatPoint(row.pose.origin) : '?')
+          return ok(
+            envelope({
+              summary: `${listed.assembly?.title ?? '当前装配体'}：${listed.count ?? rows.length} 个组件`,
+              designId: args.designId,
+              measurements: { components: listed.count ?? rows.length },
+              changes: {
+                assembly: listed.assembly,
+                count: listed.count ?? rows.length,
+                names: listed.names ?? rows.map((row) => row?.name),
+                components: rows,
+                interference: listed.interference,
+              },
+              nextActions: [
+                '组件名照 names 抄（componentRotate/componentTranslate 的 component 参数就是它）',
+                '位姿是装配坐标系绝对位姿：pose.origin(mm) + pose.axes(3×3 行主序)，子装配件也已是累积到顶层的值',
+                ...(rows.some((row) => row?.instanceNamePending) ? ['有实例名尚未落定：先看 components 回读的名字，别用请求里写的'] : []),
+                ...(rows.some((row) => row?.pose?.origin == null) ? ['有位姿读不到（pose.origin=null）：按 name 找组件复核，不要当 0 处理'] : []),
+              ],
+              timings: { totalMs: Date.now() - started },
+              ...(listed.interference && listed.interference.available === false
+                ? { extra: { interference: listed.interference } } : {}),
+            }),
+          )
+        }
+        case 'assemble': {          if (!args.components?.length) {
             return failed({
               op: 'model.assemble', designId: args.designId,
               error: fail('BAD_ARGUMENT', 'assemble 需要 components（零件路径与位置）'),
@@ -3825,6 +3859,30 @@ server.registerTool(
             ...(assemblyDesignId ? { designId: assemblyDesignId } : {}),
             ...(args.outputPath ? { path: args.outputPath } : {}),
           })
+          // 实例名必须另起一次调用才落定。实测：在插零件那一次调用里改特征名，调用结束
+          // 就被特征树重建退回 part-1；同样的改名换成独立调用就稳定生效（重建/存盘/
+          // 重开都在）。桥接器因此把「要改的名字」放在 namesToApply 里回出来，这里逐件补刀。
+          const nameResults = []
+          for (const pending of inserted.namesToApply ?? []) {
+            if (!pending?.name || !pending?.instanceName) continue
+            try {
+              const renamed = await callBridge('componentRename', {
+                ...(assemblyDesignId ? { designId: assemblyDesignId } : {}),
+                component: pending.name,
+                instanceName: pending.instanceName,
+              })
+              nameResults.push({ requested: renamed?.requested, resolvedName: renamed?.name, renamed: renamed?.renamed, via: renamed?.via, saved: renamed?.saved })
+              // 回包里的组件名换成落定后的名字：调用方要按名字调 componentRotate。
+              for (const row of inserted.inserted ?? []) {
+                if (row && row.name === pending.name) {
+                  row.name = renamed?.name ?? row.name
+                  row.instanceNameApplied = renamed?.name ?? null
+                }
+              }
+            } catch (error) {
+              nameResults.push({ requested: pending.instanceName, resolvedName: pending.name, renamed: false, error: error?.message ?? String(error) })
+            }
+          }
           const placed = inserted.inserted ?? []
           const skipped = inserted.skipped ?? []
           const satisfied = placed.length + skipped.length
@@ -3859,6 +3917,9 @@ server.registerTool(
                 failed: inserted.failed ?? [],
                 placementWarnings,
                 placementNotes,
+                // 实例名的实际落定结果：按这里给的 resolvedName 调 componentRotate，
+                // 不要用请求里写的 instanceName（落不上时它就是错的）。
+                instanceNames: nameResults,
                 autoShots: assemblyShots.map((shot) => ({ path: shot.path, view: shot.view })),
               },
               nextActions: [
@@ -3867,6 +3928,8 @@ server.registerTool(
                 ...(placementNotes.length > 0 ? ['datum 只对齐原点；朝向校正依赖 componentRotate frame="local"，而当前桥接器未实现 local（回包标 frameUnsupported）'] : []),
                 ...(sameDocument ? [] : ['boundTo 与 insertedInto 不一致：组件没插进 designId 绑定的那份装配，按 designId 重插一次']),
                 ...(saved ? [] : ['组件已在内存但没写盘：给 assemble 传 outputPath，或用 deliver 存一次']),
+                ...nameResults.filter((n) => n.renamed !== true).map((n) => `实例名没落定：${n.requested}（按 components 回读的名字调组件动作）`),
+                'instanceName 会随位姿变换回退：componentRotate/componentTranslate 之后回包里有 instanceNameDropped/component，按它继续调',
               ],
               timings: { totalMs: Date.now() - started },
               extra: { assembly: inserted.assembly, componentCount: inserted.componentCount },

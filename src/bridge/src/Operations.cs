@@ -26,7 +26,7 @@ namespace SwMcp
             "newDocument", "build", "edit", "save", "export", "cleanup", "close",
             "interopIndex", "invoke", "kinds", "addins", "capture",
             "open", "faces", "bodies", "edges", "select", "project", "relations",
-            "assemblyNew", "componentInsert", "components", "assemblyFaces", "mates", "mate", "mateDelete", "mateLock", "componentLock", "componentRotate", "componentTranslate",
+            "assemblyNew", "componentInsert", "componentRename", "components", "assemblyFaces", "mates", "mate", "mateDelete", "mateLock", "componentLock", "componentRotate", "componentTranslate",
             "drawingNew", "drawingViews", "quit", "measure", "sketchGeometry",
             "object", "batch", "snapshot", "instances", "patternCircular", "ui",
             "dimensions", "feature",
@@ -185,6 +185,7 @@ namespace SwMcp
                 case "sketchGeometry": return SketchGeometry(req);
                 case "assemblyNew": return RegisterCreated(req, AssemblyOps.New(req));
                 case "componentInsert": return AssemblyOps.Insert(req);
+                case "componentRename": return AssemblyOps.ComponentRename(req);
                 case "components": return AssemblyOps.Components(req);
                 case "assemblyFaces": return AssemblyOps.Faces(req);
                 case "mates": return AssemblyOps.Mates(req);

@@ -240,7 +240,7 @@ export const TOOL_SPLITS = {
       core: false,
       title: '装配体操作',
       description: DESCRIPTIONS.assembly,
-      actions: ['assemble', 'mate', 'mateDelete', 'mateLock', 'componentLock', 'componentRotate', 'componentTranslate', 'drive'],
+      actions: ['assemble', 'components', 'mate', 'mateDelete', 'mateLock', 'componentLock', 'componentRotate', 'componentTranslate', 'drive'],
       default: 'assemble',
     },
     {
