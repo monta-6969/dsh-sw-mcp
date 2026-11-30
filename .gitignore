@@ -29,6 +29,13 @@ _probe*/
 _req_comp.json
 
 # 测试/运行输出
+# 包在 src/ 下，而 .gitignore 的带斜杠规则锚在**本文件所在目录**，
+# 所以只写 test/out/ 匹配的是仓库根的 test/out/（那是本地包安装留下的），
+# 从来没管到 src/test/out/ —— 测试产物因此被提交进过仓库（worm-*.SLDPRT
+# 连同里面写死的旧绝对路径）。两种写法都写：src/ 下的按路径，其余按名字。
+src/test/out/
+src/test/.state/
+src/test/*.exe
 test/out/
 test/.state/
 test/*.exe
