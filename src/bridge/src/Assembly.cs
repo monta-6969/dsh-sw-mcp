@@ -600,20 +600,71 @@ namespace SwMcp
                 "suppressed", suppressed,
                 "lockRotation", lockRotation));
         }
+        /// <summary>
+        /// 组件表：**每一件**，含子装配内部的零件。
+        ///
+        /// `IAssemblyDoc.GetComponents(true)` 的 `true` 是 `TopLevelOnly`——按官方定义
+        /// 它只回顶层组件，子装配里的零件一件都不在里面。拿它当"组件表"用，嵌套
+        /// 结构读回来就是空的：整机装配（子装配里再装零件）只能看到那几个子装配壳子，
+        /// 读不到里面的零件，更读不到它们的位姿，于是"装配里有什么"这个问题的答案
+        /// 直接少一大半，而调用方看不出自己拿到的是残缺的一层。
+        ///
+        /// 所以这里自己递归：顶层用 `GetComponents(true)` 起步，遇到 `IsSubAssembly()`
+        /// 就钻进去接着走。`Describe` 给的 `pose`/`poseArray` 走的是
+        /// `GetTotalTransform`（含所有父装配的累积变换），嵌套件的位姿在装配坐标系
+        /// 里仍然是绝对值，不会变成"相对于谁都没说"。
+        ///
+        /// 环保护用组件路径：SolidWorks 不允许装配引用自身，但 COM 层拿到的东西
+        /// 不值得赌，重复路径直接跳过。
+        /// </summary>
         static List<object> Components(IAssemblyDoc asm)
         {
             List<object> items = new List<object>();
             if (asm == null) return items;
-            object raw = asm.GetComponents(true);
+            List<string> seen = new List<string>();
+            Walk(asm, null, items, seen, 0);
+            return items;
+        }
+
+        /// <summary>递归深度上限：正常装配远到不了，这只是防环的第二道保险。</summary>
+        const int MaxComponentDepth = 16;
+
+        static void Walk(IAssemblyDoc asm, IComponent2 parent, List<object> items, List<string> seen, int depth)
+        {
+            if (depth > MaxComponentDepth) return;
+            object raw;
+            try { raw = asm.GetComponents(true); }
+            catch (COMException) { return; }
             Array array = raw as Array;
-            if (array == null) return items;
+            if (array == null) return;
             foreach (object entry in array)
             {
                 IComponent2 component = entry as IComponent2;
                 if (component == null) continue;
+
+                string componentPath = null;
+                try { componentPath = component.GetPathName(); }
+                catch (COMException) { }
+                if (!string.IsNullOrEmpty(componentPath))
+                {
+                    if (seen.Contains(componentPath)) continue;
+                    seen.Add(componentPath);
+                }
+
+                // 子装配自己也要出现在表里：它是装配里的一个真实组件，调用方
+                // 可能要对它整体定位。区别在于它还会被展开，里面的件跟在它后面。
                 items.Add(Describe(null, component, null));
+
+                IAssemblyDoc nested = null;
+                try
+                {
+                    if (!component.IsSubAssembly()) continue;
+                    nested = component.GetModelDoc2() as IAssemblyDoc;
+                }
+                catch (COMException) { continue; }
+                if (nested == null) continue;
+                Walk(nested, component, items, seen, depth + 1);
             }
-            return items;
         }
 
         /// <summary>干涉读数：直接问 SOLIDWORKS 的 InterferenceDetectionMgr，不自己判。

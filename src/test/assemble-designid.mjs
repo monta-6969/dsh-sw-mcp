@@ -1,4 +1,10 @@
-// 装配体 designId 的离线回归：model action="assemble" 必须把 designId 传给桥接器。
+// 装配体 designId 的离线回归：assembly action="assemble" 必须把 designId 传给桥接器。
+//
+// 入口迁移（2026-12-01 报告）：装配原来挂在 `model` 的 assemble 上，现在挂在
+// 独立的 `assembly` 工具上（tool-face.mjs: assembly.actions 里第一个就是 assemble，
+// 默认动作也是它）。这条用例原来还在打 `model action="assemble"`，于是 11 条断言
+// 全被参数校验挡住 —— 报的是「model 的 action 不认识 assemble」，跟装配毫无关系，
+// 而真正的装配路径一条都没被覆盖。参数校验拦住的不叫回归测试，那叫没跑。
 //
 // 这条用例来自一个真机 bug（装配体建完就永久 DOC_NOT_OPEN）：
 //   1. server.mjs 的 assemble 分支调 assemblyNew 只传 { path }，（旧代码）从不带 designId；
@@ -158,13 +164,25 @@ const assembleArgs = {
   outputPath: 'D:\\fake\\drawer-asm.SLDASM',
 }
 
+/**
+ * 装配入口是**非核心工具**（tool-face.mjs: core: false），要先用 catalog.activate
+ * 解锁才会被注册。少了这一步，报的是「Tool assembly not found」—— 一个跟装配
+ * 毫无关系的错误，而 11 条断言会全挂在它上面。
+ */
+async function activateAssembly(ctx) {
+  const activated = await ctx.session.tool('catalog', { action: 'activate', capability: 'assembly' })
+  if (activated?.status === 'failed') throw new Error(`catalog.activate 失败：${activated?.summary ?? ''}`)
+  return activated
+}
+
 // ── 1. 带 designId：请求体必须带上它（这就是那个 bug）──────────────────
 {
   console.log('\n--- 带 designId ---')
   const ctx = await openAsmSession('with-designid')
   try {
     const designId = 'drawer_asm'
-    const result = await ctx.session.tool('model', { action: 'assemble', designId, ...assembleArgs })
+    await activateAssembly(ctx)
+    const result = await ctx.session.tool('assembly', { action: 'assemble', designId, ...assembleArgs })
     const ops = readOps(ctx)
     const newOps = ops.filter((entry) => entry.op === 'assemblyNew')
     const insertOps = ops.filter((entry) => entry.op === 'componentInsert')
@@ -199,7 +217,8 @@ const assembleArgs = {
   console.log('\n--- 不带 designId（向后兼容）---')
   const ctx = await openAsmSession('without-designid')
   try {
-    const result = await ctx.session.tool('model', { action: 'assemble', ...assembleArgs })
+    await activateAssembly(ctx)
+    const result = await ctx.session.tool('assembly', { action: 'assemble', ...assembleArgs })
     const newOps = readOps(ctx).filter((entry) => entry.op === 'assemblyNew')
     console.log(`  assemblyNew 请求体：${JSON.stringify(newOps.map((entry) => entry.args))}`)
     const hasKey = newOps.length === 1 && Object.prototype.hasOwnProperty.call(newOps[0].args, 'designId')

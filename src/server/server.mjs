@@ -3890,15 +3890,28 @@ server.registerTool(
           const insertedInto = inserted?.assembly?.path || inserted?.assembly?.title || null
           const normDoc = (v) => (typeof v === 'string' ? v.toLowerCase() : null)
           const sameDocument = boundTo !== null && insertedInto !== null && normDoc(boundTo) === normDoc(insertedInto)
-          const saved = inserted?.saved === true
+
+          // 存盘这件事要重新判一次，**不能沿用插零件那一次的结果**。
+          //
+          // 改名是插完之后另起的调用（见上面 namesToApply 那段），它在桥接器里
+          // 自己存了一次盘。那一次存盘失败、或者改名根本没落定，磁盘上就还是
+          // 「part-1」那批名字 —— 而 `inserted.saved` 说的是"改名前那一版存过"，
+          // 拿它当结论，回包就会在改名失败（renamed:false, saved:false）时
+          // 依然报 status:"ok", saved:true。报告里的原样复现就是这个形状。
+          //
+          // 所以：改名那一步的 saved 优先；没有改名时才是 inserted.saved。
+          const nameSaved = nameResults.length > 0 ? nameResults.every((n) => n.saved === true) : null
+          const saved = nameSaved === null ? inserted?.saved === true : nameSaved && inserted?.saved === true
+          const namesComplete = nameResults.every((n) => n.renamed === true)
           const componentsOnDisk = saved ? (inserted?.componentCount ?? null) : null
-          const complete = satisfied === args.components.length && saved && sameDocument
+          const complete = satisfied === args.components.length && saved && sameDocument && namesComplete
           const placementWarnings = placed.filter((c) => c?.warning).map((c) => (c.name ?? c.path ?? '?') + ': ' + c.warning)
           const summary = complete
             ? '装配体已存入 ' + placed.length + ' 个零件' + (skipped.length ? '（另有 ' + skipped.length + ' 个已存在，跳过重复插入）' : '') + '（' + boundTo + '）'
             : '只放进了 ' + placed.length + '/' + args.components.length + ' 个零件'
-              + (saved ? '' : '；磁盘上没有确认保存')
               + (sameDocument ? '' : '；组件插入的文档与 designId 绑定的不是同一份')
+              + (namesComplete ? '' : '；要求的实例名没改成')
+              + (saved ? '' : '；磁盘上没有确认保存')
           const assemblyShots = complete ? await autoShots(assemblyDesignId ?? args.designId, 'asm') : []
           const response = ok(
             envelope({
@@ -3927,6 +3940,7 @@ server.registerTool(
                 ...placementWarnings,
                 ...(placementNotes.length > 0 ? ['datum 只对齐原点；朝向校正依赖 componentRotate frame="local"，而当前桥接器未实现 local（回包标 frameUnsupported）'] : []),
                 ...(sameDocument ? [] : ['boundTo 与 insertedInto 不一致：组件没插进 designId 绑定的那份装配，按 designId 重插一次']),
+                ...(namesComplete ? [] : ['实例名没落定：改名那一步自己存盘，失败就是盘上还是旧名字——先看 instanceNames[].error，别按请求里写的名字继续调']),
                 ...(saved ? [] : ['组件已在内存但没写盘：给 assemble 传 outputPath，或用 deliver 存一次']),
                 ...nameResults.filter((n) => n.renamed !== true).map((n) => `实例名没落定：${n.requested}（按 components 回读的名字调组件动作）`),
                 'instanceName 会随位姿变换回退：componentRotate/componentTranslate 之后回包里有 instanceNameDropped/component，按它继续调',
