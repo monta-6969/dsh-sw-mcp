@@ -25,7 +25,7 @@ let ownedSince = Date.now()
 
 const files = process.argv.slice(2)
 const plan = files.length ? files : [
-  'syntax.mjs', 'contracts.mjs', 'dispatch.mjs', 'assemble-designid.mjs', 'affinity.mjs', 'instance-reap.mjs', 'jobs.mjs', 'broker.mjs', 'broker-run.mjs', 'tasks.mjs', 'mcp-ops.mjs', 'smoke.mjs', 'cwd.mjs', 'patch.mjs', 'isolation.mjs', 'images.mjs', 'actions.mjs', 'bridge-errors.mjs', 'prompt.mjs', 'plugins.mjs', 'bili-bypass.mjs', 'presets.mjs', 'polite-mode.mjs', 'sketch-plan.mjs', 'read-only-guard.mjs', 'relations-edit.mjs', 'delivery-check.mjs', 'deliver-route.mjs', 'definition-arg.mjs', 'design-store.mjs', 'design-contract.mjs', 'review-read.mjs', 'verify-designid.mjs', 'snapshot.mjs', 'params.mjs', 'invoke-units.mjs', 'lesson.mjs', 'acceptance.mjs',
+  'syntax.mjs', 'contracts.mjs', 'dispatch.mjs', 'bridge-compile.mjs', 'assemble-receipt.mjs', 'assemble-designid.mjs', 'affinity.mjs', 'instance-reap.mjs', 'jobs.mjs', 'broker.mjs', 'broker-run.mjs', 'tasks.mjs', 'mcp-ops.mjs', 'smoke.mjs', 'cwd.mjs', 'patch.mjs', 'isolation.mjs', 'images.mjs', 'actions.mjs', 'bridge-errors.mjs', 'prompt.mjs', 'plugins.mjs', 'bili-bypass.mjs', 'presets.mjs', 'polite-mode.mjs', 'sketch-plan.mjs', 'read-only-guard.mjs', 'relations-edit.mjs', 'delivery-check.mjs', 'deliver-route.mjs', 'definition-arg.mjs', 'design-store.mjs', 'design-contract.mjs', 'review-read.mjs', 'verify-designid.mjs', 'snapshot.mjs', 'params.mjs', 'invoke-units.mjs', 'lesson.mjs', 'acceptance.mjs',
   // plugin-fixes / envelope-shape 排在任何真机用例之前：它们只读源码与假桥接器，
   // 十秒内就能把「这一轮改的行为被回滚了」暴露出来，不必等真机跑起来才发现。
   'plugin-fixes.mjs', 'gear-params.mjs', 'feature-tree.mjs', 'stage-runtime.mjs', 'compact-surface.mjs', 'model-invoke-batch.mjs', 'envelope-shape.mjs', 'verify-shape.mjs', 'observe-mcp.mjs',

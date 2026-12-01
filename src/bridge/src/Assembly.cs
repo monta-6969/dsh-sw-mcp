@@ -609,27 +609,47 @@ namespace SwMcp
         /// 读不到里面的零件，更读不到它们的位姿，于是"装配里有什么"这个问题的答案
         /// 直接少一大半，而调用方看不出自己拿到的是残缺的一层。
         ///
-        /// 所以这里自己递归：顶层用 `GetComponents(true)` 起步，遇到 `IsSubAssembly()`
-        /// 就钻进去接着走。`Describe` 给的 `pose`/`poseArray` 走的是
+        /// 所以这里自己递归：顶层用 `GetComponents(true)` 起步，遇到子装配就钻进去
+        /// 接着走。`Describe` 给的 `pose`/`poseArray` 走的是
         /// `GetTotalTransform`（含所有父装配的累积变换），嵌套件的位姿在装配坐标系
         /// 里仍然是绝对值，不会变成"相对于谁都没说"。
         ///
-        /// 环保护用组件路径：SolidWorks 不允许装配引用自身，但 COM 层拿到的东西
-        /// 不值得赌，重复路径直接跳过。
+        /// 环保护只认"这条递归链上的祖先文档"：同一个子装配文件装两次是正常的
+        /// （两台同样的电机），按组件路径去重会把第二台连它里面的零件一起吞掉。
         /// </summary>
         static List<object> Components(IAssemblyDoc asm)
         {
             List<object> items = new List<object>();
             if (asm == null) return items;
-            List<string> seen = new List<string>();
-            Walk(asm, null, items, seen, 0);
+            List<string> ancestors = new List<string>();
+            string rootPath = PathOf(asm);
+            if (!string.IsNullOrEmpty(rootPath)) ancestors.Add(rootPath);
+            Walk(asm, items, ancestors, 0);
             return items;
         }
 
         /// <summary>递归深度上限：正常装配远到不了，这只是防环的第二道保险。</summary>
         const int MaxComponentDepth = 16;
 
-        static void Walk(IAssemblyDoc asm, IComponent2 parent, List<object> items, List<string> seen, int depth)
+        /// <summary>装配文档的磁盘路径；拿不到就是 null，调用方据此放弃环判断而不是瞎猜。</summary>
+        static string PathOf(IAssemblyDoc asm)
+        {
+            try
+            {
+                IModelDoc2 doc = asm as IModelDoc2;
+                if (doc == null) return null;
+                return doc.GetPathName();
+            }
+            catch (COMException) { return null; }
+        }
+
+        /// <summary>走一层装配。**每一件都进表**：同一个零件装两次是两件，不是一件。
+        ///
+        /// 环保护只看「这条递归链上的祖先文档」。按组件路径去重是错的：两台同样的
+        /// 电机是同一个文件的两个实例，去重会把第二台连同它里面的零件一起吞掉，
+        /// 而真正要防的只有 A 装 B、B 又装 A 这种引用成环。深度上限是第二道保险。
+        /// </summary>
+        static void Walk(IAssemblyDoc asm, List<object> items, List<string> ancestors, int depth)
         {
             if (depth > MaxComponentDepth) return;
             object raw;
@@ -642,28 +662,25 @@ namespace SwMcp
                 IComponent2 component = entry as IComponent2;
                 if (component == null) continue;
 
-                string componentPath = null;
-                try { componentPath = component.GetPathName(); }
-                catch (COMException) { }
-                if (!string.IsNullOrEmpty(componentPath))
-                {
-                    if (seen.Contains(componentPath)) continue;
-                    seen.Add(componentPath);
-                }
-
                 // 子装配自己也要出现在表里：它是装配里的一个真实组件，调用方
                 // 可能要对它整体定位。区别在于它还会被展开，里面的件跟在它后面。
                 items.Add(Describe(null, component, null));
 
+                // 子装配只能按文档类型判：`IComponent2` 上并没有 IsSubAssembly()
+                // （interop 34.3.2.3 编译期直接报 CS1061），而 `GetModelDoc2()` 对零件
+                // 回的是 PartDoc，`as IAssemblyDoc` 自然得到 null —— 一次转换既是判定
+                // 也是取句柄，不必再找一个 API 重复问同一件事。
                 IAssemblyDoc nested = null;
-                try
-                {
-                    if (!component.IsSubAssembly()) continue;
-                    nested = component.GetModelDoc2() as IAssemblyDoc;
-                }
-                catch (COMException) { continue; }
+                try { nested = component.GetModelDoc2() as IAssemblyDoc; }
+                catch (COMException) { }
                 if (nested == null) continue;
-                Walk(nested, component, items, seen, depth + 1);
+
+                string nestedPath = PathOf(nested);
+                if (!string.IsNullOrEmpty(nestedPath) && ancestors.Contains(nestedPath)) continue;
+
+                List<string> next = new List<string>(ancestors);
+                if (!string.IsNullOrEmpty(nestedPath)) next.Add(nestedPath);
+                Walk(nested, items, next, depth + 1);
             }
         }
 
